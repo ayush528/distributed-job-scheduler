@@ -1,0 +1,45 @@
+version: "3.9"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Development overrides — hot reload + debug mode for all services.
+#
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d
+# ─────────────────────────────────────────────────────────────────────────────
+
+services:
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    volumes:
+      - ./backend:/app         # Mount source for hot reload
+    environment:
+      DEBUG: "true"
+      ENVIRONMENT: development
+      LOG_FORMAT: text          # Human-readable logs in dev
+    command: >
+      uvicorn app.main:app
+        --host 0.0.0.0
+        --port 8000
+        --reload
+        --reload-dir /app/app
+
+  worker:
+    build:
+      context: ./worker
+      dockerfile: Dockerfile
+    volumes:
+      - ./worker:/worker        # Mount source for hot reload
+    environment:
+      LOG_FORMAT: text
+
+  scheduler:
+    build:
+      context: ./scheduler
+      dockerfile: Dockerfile
+    volumes:
+      - ./scheduler:/scheduler  # Mount source for hot reload
+    environment:
+      LOG_FORMAT: text

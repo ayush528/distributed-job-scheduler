@@ -1,0 +1,133 @@
+version: "3.9"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Distributed Job Scheduler — Production Docker Compose
+#
+# Services:
+#   postgres   — PostgreSQL 17 (persistent data store)
+#   backend    — FastAPI REST API
+#   worker     — Job execution worker (horizontally scalable)
+#   scheduler  — Delayed/cron job enqueuer (runs as a single instance)
+#   frontend   — React/Vite SPA (Milestone 16)
+#
+# Usage:
+#   docker compose up -d
+#   docker compose logs -f backend
+#   docker compose exec backend alembic upgrade head
+# ─────────────────────────────────────────────────────────────────────────────
+
+x-common-env: &common-env
+  env_file:
+    - .env
+
+x-service-defaults: &service-defaults
+  restart: unless-stopped
+  networks:
+    - scheduler_net
+
+services:
+
+  # ── PostgreSQL ──────────────────────────────────────────────────────────────
+  postgres:
+    image: postgres:17-alpine
+    container_name: scheduler_postgres
+    <<: *service-defaults
+    env_file:
+      - .env
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-distributed_scheduler}
+    ports:
+      - "5433:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-distributed_scheduler}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  # ── Backend API ─────────────────────────────────────────────────────────────
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: scheduler_backend
+    <<: *service-defaults
+    env_file:
+      - .env
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8000/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  # ── Worker ──────────────────────────────────────────────────────────────────
+  worker:
+    build:
+      context: .
+      dockerfile: worker/Dockerfile
+    container_name: scheduler_worker
+    <<: *service-defaults
+    env_file:
+      - .env
+    environment:
+      PYTHONPATH: /backend
+    volumes:
+      - ./backend:/backend:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+    # Scale workers with: docker compose up --scale worker=3
+    deploy:
+      replicas: 1
+
+  # ── Scheduler ───────────────────────────────────────────────────────────────
+  scheduler:
+    build:
+      context: .
+      dockerfile: scheduler/Dockerfile
+    container_name: scheduler_service
+    <<: *service-defaults
+    env_file:
+      - .env
+    environment:
+      PYTHONPATH: /backend
+    volumes:
+      - ./backend:/backend:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+
+  # ── Frontend ────────────────────────────────────────────────────────────────
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: scheduler_frontend
+    <<: *service-defaults
+    ports:
+      - "3000:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+
+volumes:
+  postgres_data:
+    driver: local
+
+networks:
+  scheduler_net:
+    driver: bridge
